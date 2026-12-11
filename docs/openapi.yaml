@@ -1,0 +1,1009 @@
+openapi: 3.1.0
+info:
+  title: Nodus Compliance API
+  version: 0.1.0-draft
+  description: |
+    Draft contract for the Nodus Title IX compliance API (FastAPI).
+
+    Every operation carries `x-status`:
+    - `spec`: in TECH_SPEC v1.0 section 3.2.
+    - `proposed`: drafted Dec 11, 2026 to fill a gap the clickable prototype found. Not yet reviewed.
+
+    Every operation that can break a compliance rule may return 422 with the
+    ComplianceViolation body (CR-E01). Rule IDs (CR-xx) refer to docs/COMPLIANCE_RULES.md,
+    transition IDs (Txx) to docs/STATE_MACHINE.md, open decisions (OD-x) to docs/OPEN_DECISIONS.md.
+
+    Once the API exists, FastAPI generates the live schema. Keep this file in step,
+    or replace it with the generated file and keep the x-status notes in docs.
+servers:
+  - url: https://api.example.invalid
+    description: Placeholder
+security:
+  - staffSession: []
+tags:
+  - name: incidents
+  - name: supportive-measures
+  - name: tickets
+  - name: cases
+  - name: transitions
+  - name: evidence
+  - name: responses
+  - name: written-qa
+  - name: appeals
+  - name: audit
+  - name: family
+
+paths:
+  /api/v1/incidents:
+    post:
+      tags: [incidents]
+      operationId: createIncident
+      x-status: spec
+      summary: Submit an incident report (screen 1.1)
+      description: Server sets actual_knowledge_at in UTC, locks the narrative and returns a receipt (CR-I01, CR-I02). Open to all authenticated staff and to parents.
+      security: [{staffSession: []}, {familySession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IncidentCreate'}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IncidentReceipt'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/incidents/{incident_id}/supportive-measures:
+    parameters: [{$ref: '#/components/parameters/IncidentId'}]
+    post:
+      tags: [supportive-measures]
+      operationId: offerSupportiveMeasure
+      x-status: spec
+      summary: Log a supportive-measure offer and create a stripped action ticket (screen 2.2)
+      x-roles: [coordinator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SupportiveMeasureCreate'}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportiveMeasure'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/incidents/{incident_id}/escalate:
+    parameters: [{$ref: '#/components/parameters/IncidentId'}]
+    post:
+      tags: [transitions]
+      operationId: escalateIncident
+      x-status: spec
+      x-transition: T01
+      summary: Convert a signed formal complaint into a case in jurisdiction_review
+      x-roles: [coordinator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [formal_complaint_evidence_id, signed_by]
+              properties:
+                formal_complaint_evidence_id: {type: string, format: uuid}
+                signed_by: {type: string, enum: [complainant, guardian, coordinator]}
+      responses:
+        '201':
+          description: Case created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Case'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/incidents/{incident_id}/close-supportive-only:
+    parameters: [{$ref: '#/components/parameters/IncidentId'}]
+    post:
+      tags: [incidents]
+      operationId: closeIncidentSupportiveOnly
+      x-status: proposed
+      summary: Close an incident with supportive measures only (no formal complaint)
+      x-roles: [coordinator]
+      requestBody: {$ref: '#/components/requestBodies/Rationale'}
+      responses:
+        '200': {description: Closed}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/incidents/{incident_id}/route-general-conduct:
+    parameters: [{$ref: '#/components/parameters/IncidentId'}]
+    post:
+      tags: [incidents]
+      operationId: routeIncidentGeneralConduct
+      x-status: proposed
+      summary: Route an incident that is not Title IX to the general-conduct process
+      x-roles: [coordinator]
+      requestBody: {$ref: '#/components/requestBodies/Rationale'}
+      responses:
+        '200': {description: Routed}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/supportive-measures/{measure_id}/response:
+    parameters:
+      - {name: measure_id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      tags: [supportive-measures, family]
+      operationId: respondToSupportiveMeasure
+      x-status: proposed
+      summary: Party or guardian accepts or declines a supportive measure (screen 6.2)
+      description: Decline requires a reason (CR-I04). Coordinator may also record a response given by phone, with source=coordinator_recorded.
+      security: [{familySession: []}, {staffSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: {type: string, enum: [accept, decline]}
+                declined_reason: {type: string}
+                source: {type: string, enum: [portal, coordinator_recorded], default: portal}
+      responses:
+        '200':
+          description: Recorded
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SupportiveMeasure'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/tickets/mine:
+    get:
+      tags: [tickets]
+      operationId: listMyTickets
+      x-status: proposed
+      summary: My operational action tickets (screen 1.2). No Title IX labels or narrative (CR-I08)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ActionTicket'}
+
+  /api/v1/tickets/{ticket_id}:
+    parameters:
+      - {name: ticket_id, in: path, required: true, schema: {type: string, format: uuid}}
+    patch:
+      tags: [tickets]
+      operationId: updateTicketStatus
+      x-status: proposed
+      summary: Acknowledge or complete a ticket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [acknowledged, done]}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ActionTicket'}
+
+  /api/v1/cases/{case_id}:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    get:
+      tags: [cases]
+      operationId: getCase
+      x-status: proposed
+      summary: Case dossier, shaped by the caller's role on the case (screens 3.1, 4.1, 5.1)
+      description: RLS limits rows to assigned staff (CR-S01). The decision-maker gets the clean-slate view (CR-R07, OD-12).
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Case'}
+        '404': {description: Not found or not visible to caller}
+
+  /api/v1/cases/{case_id}/roles:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    put:
+      tags: [cases]
+      operationId: assignRoles
+      x-status: spec
+      summary: Assign investigator, decision-maker and appeal officer with four-way exclusion (screen 2.3)
+      x-roles: [coordinator]
+      x-rules: [CR-R01, CR-R02, CR-R03, CR-R04, CR-R06]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                investigator_id: {type: [string, 'null'], format: uuid}
+                decision_maker_id: {type: [string, 'null'], format: uuid}
+                appeal_decision_maker_id: {type: [string, 'null'], format: uuid}
+                change_reason: {type: string, description: Required when changing an existing assignment}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Case'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/transitions/complete-jurisdiction-review:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: completeJurisdictionReview
+      x-status: proposed
+      x-transition: T02
+      summary: Move jurisdiction_review to investigation and send notice of allegations (CR-N01)
+      x-roles: [coordinator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jurisdiction_checklist]
+              properties:
+                jurisdiction_checklist:
+                  type: object
+                  required: [meets_sexual_harassment_definition, in_education_program_or_activity, in_united_states]
+                  properties:
+                    meets_sexual_harassment_definition: {type: boolean}
+                    in_education_program_or_activity: {type: boolean}
+                    in_united_states: {type: boolean}
+                    notes: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/transitions/dismiss:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: dismissCase
+      x-status: proposed
+      x-transition: T03
+      summary: Mandatory or permissive dismissal with simultaneous notices (CR-I06, CR-I07)
+      x-roles: [coordinator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dismissal_type, reason_category, rationale]
+              properties:
+                dismissal_type: {type: string, enum: [mandatory, permissive]}
+                reason_category:
+                  type: string
+                  enum:
+                    - not_sexual_harassment_as_defined
+                    - not_in_education_program_or_activity
+                    - not_in_united_states
+                    - complainant_withdrew
+                    - respondent_no_longer_enrolled_or_employed
+                    - unable_to_gather_evidence
+                rationale: {type: string, minLength: 1}
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/transitions/release-evidence:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: releaseEvidence
+      x-status: spec
+      x-transition: T04
+      summary: Lock the vault and start the 10-day evidence inspection window (CR-T02, CR-T07)
+      x-roles: [coordinator, investigator]
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/transitions/release-report:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: releaseReport
+      x-status: spec
+      x-transition: T05
+      summary: Start the 10-day report review window, blocked until the evidence window ends (CR-T01, CR-T04)
+      x-roles: [coordinator, investigator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [report_evidence_id, party_responses_reviewed]
+              properties:
+                report_evidence_id: {type: string, format: uuid, description: 'proposed: the report document'}
+                party_responses_reviewed: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/transitions/reopen-evidence:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: reopenEvidence
+      x-status: proposed
+      x-transition: T07
+      summary: Re-open evidence inspection after new evidence, with a new 10-day window (CR-T08)
+      x-roles: [investigator, coordinator]
+      requestBody: {$ref: '#/components/requestBodies/Rationale'}
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/transitions/open-written-qa:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: openWrittenQa
+      x-status: spec
+      x-transition: T06
+      summary: Open the K–12 written Q&A phase, blocked until the report window ends (CR-T03)
+      x-roles: [coordinator, decision_maker]
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/transitions/issue-determination:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: issueDetermination
+      x-status: spec
+      x-transition: T08
+      summary: Issue the written determination and open the appeal window (CR-Q04, CR-Q05, CR-Q06, CR-N02)
+      x-roles: [decision_maker]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Determination'}
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/transitions/archive:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: archiveCase
+      x-status: proposed
+      x-transition: T10
+      summary: Close and archive once the appeal window ends with no appeal (CR-T10, CR-D01)
+      description: Normally called by the scheduled timer job.
+      x-roles: [system, coordinator]
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/extend-timer:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [transitions]
+      operationId: extendTimer
+      x-status: spec
+      x-transition: T12
+      summary: Good-cause extension of the current window with simultaneous delay notices (CR-T05, CR-T06)
+      x-roles: [coordinator, decision_maker]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_ends_at, reason_category, reason_text]
+              properties:
+                new_ends_at: {type: string, format: date-time}
+                reason_category:
+                  type: string
+                  enum: [school_break, party_unavailable, advisor_unavailable, law_enforcement, language_assistance, accommodation, other]
+                  description: Only school_break is in the spec; the others are proposed.
+                reason_text: {type: string, minLength: 1}
+      responses:
+        '200': {$ref: '#/components/responses/CaseOk'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/evidence:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    get:
+      tags: [evidence]
+      operationId: listEvidence
+      x-status: proposed
+      summary: List evidence. Parties and guardians see only directly_related items, only in the windows (CR-S04)
+      security: [{staffSession: []}, {familySession: []}]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Evidence'}
+    post:
+      tags: [evidence]
+      operationId: uploadEvidence
+      x-status: proposed
+      summary: Upload evidence into the WORM vault (unclassified). Rejected while evidence_locked
+      x-roles: [investigator]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [title, file]
+              properties:
+                title: {type: string}
+                file: {type: string, format: binary}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Evidence'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/evidence/{evidence_id}:
+    parameters:
+      - {$ref: '#/components/parameters/CaseId'}
+      - {$ref: '#/components/parameters/EvidenceId'}
+    patch:
+      tags: [evidence]
+      operationId: classifyEvidence
+      x-status: proposed
+      summary: Set relevance classification (screen 3.2). Rejected while evidence_locked
+      x-roles: [investigator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [relevance_classification]
+              properties:
+                relevance_classification: {$ref: '#/components/schemas/EvidenceClassification'}
+                note: {type: string}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Evidence'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/evidence/{evidence_id}/sas-url:
+    parameters:
+      - {$ref: '#/components/parameters/CaseId'}
+      - {$ref: '#/components/parameters/EvidenceId'}
+    get:
+      tags: [evidence, family]
+      operationId: getEvidenceSasUrl
+      x-status: spec
+      summary: 15-minute read-only watermarked link (CR-S03, CR-A03)
+      security: [{staffSession: []}, {familySession: []}]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expires_at]
+                properties:
+                  url: {type: string, format: uri}
+                  expires_at: {type: string, format: date-time}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/party-responses:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    get:
+      tags: [responses]
+      operationId: listPartyResponses
+      x-status: proposed
+      summary: Written responses submitted during the two 10-day windows (screen 3.3)
+      x-roles: [investigator, coordinator]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/PartyResponse'}
+    post:
+      tags: [responses, family]
+      operationId: submitPartyResponse
+      x-status: proposed
+      summary: Party, advisor or guardian submits a written response during an open window (screen 6.3)
+      security: [{familySession: []}, {staffSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [participant_id, body]
+              properties:
+                participant_id: {type: string, format: uuid}
+                body: {type: string, minLength: 1}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PartyResponse'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/party-responses/{response_id}/reviewed:
+    parameters:
+      - {name: response_id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      tags: [responses]
+      operationId: markPartyResponseReviewed
+      x-status: proposed
+      summary: Investigator marks a response reviewed (prerequisite for release-report)
+      x-roles: [investigator]
+      responses:
+        '200': {description: OK}
+
+  /api/v1/cases/{case_id}/written-qa:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    get:
+      tags: [written-qa]
+      operationId: listWrittenQa
+      x-status: proposed
+      summary: Questions and answers visible to the caller
+      security: [{staffSession: []}, {familySession: []}]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/WrittenQa'}
+    post:
+      tags: [written-qa, family]
+      operationId: submitWrittenQuestion
+      x-status: proposed
+      summary: Submit a written question or follow-up (screen 6.4). Who may submit is OD-2
+      security: [{familySession: []}, {staffSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asking_participant_id, target_participant_id, question_text]
+              properties:
+                asking_participant_id: {type: string, format: uuid}
+                target_participant_id: {type: string, format: uuid}
+                question_text: {type: string, minLength: 1}
+                parent_qa_id: {type: [string, 'null'], format: uuid, description: Set for a follow-up question}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WrittenQa'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/written-qa/{qa_id}/screen:
+    parameters: [{$ref: '#/components/parameters/QaId'}]
+    patch:
+      tags: [written-qa]
+      operationId: screenWrittenQuestion
+      x-status: spec
+      summary: Approve or exclude a question; exclusion needs a rationale (CR-Q02)
+      x-roles: [decision_maker]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [relevance_status]
+              properties:
+                relevance_status: {type: string, enum: [approved, excluded]}
+                exclusion_rationale: {type: string}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WrittenQa'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/written-qa/{qa_id}/answer:
+    parameters: [{$ref: '#/components/parameters/QaId'}]
+    post:
+      tags: [written-qa, family]
+      operationId: answerWrittenQuestion
+      x-status: proposed
+      summary: Target party or witness answers an approved question
+      security: [{familySession: []}, {staffSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer_text]
+              properties:
+                answer_text: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WrittenQa'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/appeals:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    post:
+      tags: [appeals, family]
+      operationId: fileAppeal
+      x-status: proposed
+      x-transition: T09
+      summary: File an appeal on one or more of the three grounds (CR-T11, CR-Q07, CR-Q08)
+      security: [{familySession: []}, {staffSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filed_by_participant_id, grounds, statement]
+              properties:
+                filed_by_participant_id: {type: string, format: uuid}
+                grounds:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: {type: string, enum: [procedural_irregularity, new_evidence, conflict_or_bias]}
+                statement: {type: string, minLength: 1}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Appeal'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/appeals/{appeal_id}/statements:
+    parameters: [{$ref: '#/components/parameters/AppealId'}]
+    post:
+      tags: [appeals, family]
+      operationId: submitAppealStatement
+      x-status: proposed
+      summary: Either party submits a written statement on the appeal
+      security: [{familySession: []}, {staffSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [participant_id, statement]
+              properties:
+                participant_id: {type: string, format: uuid}
+                statement: {type: string, minLength: 1}
+      responses:
+        '201': {description: Created}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/appeals/{appeal_id}/decision:
+    parameters: [{$ref: '#/components/parameters/AppealId'}]
+    post:
+      tags: [appeals, transitions]
+      operationId: issueAppealDecision
+      x-status: proposed
+      x-transition: T11
+      summary: Issue the written appeal decision and archive the case (screen 5.2)
+      x-roles: [appeal_officer]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, rationale]
+              properties:
+                decision:
+                  type: string
+                  enum: [affirmed, reversed, modified, remanded]
+                  description: Which of these are allowed is OD-7.
+                rationale: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Appeal'}
+        '422': {$ref: '#/components/responses/ComplianceViolation'}
+
+  /api/v1/cases/{case_id}/audit-log:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    get:
+      tags: [audit]
+      operationId: getCaseAuditLog
+      x-status: proposed
+      summary: Read the case audit trail (screen 2.4)
+      x-roles: [coordinator]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/AuditEntry'}
+
+  /api/v1/family/cases:
+    get:
+      tags: [family]
+      operationId: listFamilyCases
+      x-status: proposed
+      summary: Cases where the caller is a party, or a guardian with FERPA rights of a party (screen 6.1, CR-F01)
+      security: [{familySession: []}]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/FamilyCaseSummary'}
+
+  /api/v1/family/cases/{case_id}:
+    parameters: [{$ref: '#/components/parameters/CaseId'}]
+    get:
+      tags: [family]
+      operationId: getFamilyCase
+      x-status: proposed
+      summary: Family view of one case. Which details appear is OD-11
+      security: [{familySession: []}]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FamilyCaseSummary'}
+        '404': {description: Not found or not visible}
+
+components:
+  securitySchemes:
+    staffSession:
+      type: apiKey
+      in: cookie
+      name: nodus_staff_session
+      description: Entra ID OIDC (PKCE). HTTP-only, Secure, SameSite=Strict. 15-min idle, 8-hour max.
+    familySession:
+      type: apiKey
+      in: cookie
+      name: nodus_family_session
+      description: Entra External ID magic link plus MFA. has_ferpa_rights checked per request.
+
+  parameters:
+    IncidentId: {name: incident_id, in: path, required: true, schema: {type: string, format: uuid}}
+    CaseId: {name: case_id, in: path, required: true, schema: {type: string, format: uuid}}
+    EvidenceId: {name: evidence_id, in: path, required: true, schema: {type: string, format: uuid}}
+    QaId: {name: qa_id, in: path, required: true, schema: {type: string, format: uuid}}
+    AppealId: {name: appeal_id, in: path, required: true, schema: {type: string, format: uuid}}
+
+  requestBodies:
+    Rationale:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [rationale]
+            properties:
+              rationale: {type: string, minLength: 1}
+
+  responses:
+    CaseOk:
+      description: Transition applied
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Case'}
+    ComplianceViolation:
+      description: A compliance rule blocked the request (CR-E01). Nothing was changed.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ComplianceViolation'}
+
+  schemas:
+    ComplianceViolation:
+      type: object
+      required: [error, code, cfr_citation, message]
+      properties:
+        error: {type: string, const: compliance_violation}
+        code:
+          type: string
+          examples: [INVALID_STATE_TRANSITION, TIMER_WINDOW_ACTIVE, UNCLASSIFIED_EVIDENCE_EXISTS, PREREQUISITE_INCOMPLETE, ROLE_CONFLICT, RATIONALE_REQUIRED, QA_PENDING, APPEAL_WINDOW_CLOSED]
+        cfr_citation: {type: string, examples: ['34 CFR § 106.45(b)(5)(vi)']}
+        message: {type: string}
+        details: {type: object, additionalProperties: true}
+
+    CaseState:
+      type: string
+      enum: [jurisdiction_review, investigation, evidence_inspection_10d, report_review_10d, written_qa, appeal_window, appeal, closed_archived]
+      description: appeal_window and appeal are proposed names.
+
+    EvidenceClassification:
+      type: string
+      enum: [unclassified, directly_related, relevant_for_report, excluded_privileged]
+
+    IncidentCreate:
+      type: object
+      required: [school_id, narrative]
+      properties:
+        school_id: {type: string, format: uuid}
+        incident_date: {type: [string, 'null'], format: date}
+        incident_location: {type: string}
+        narrative: {type: string, minLength: 1}
+        involved_person_ids: {type: array, items: {type: string, format: uuid}}
+
+    IncidentReceipt:
+      type: object
+      required: [id, receipt_number, actual_knowledge_at]
+      properties:
+        id: {type: string, format: uuid}
+        receipt_number: {type: string}
+        actual_knowledge_at: {type: string, format: date-time}
+
+    SupportiveMeasureCreate:
+      type: object
+      required: [recipient_person_id, measure_type, description, ticket_assignee_person_id, ticket_task_text]
+      properties:
+        recipient_person_id: {type: string, format: uuid}
+        measure_type: {type: string, description: List is OD-5}
+        description: {type: string}
+        ticket_assignee_person_id: {type: string, format: uuid}
+        ticket_task_text: {type: string, description: Operational wording only (CR-I08)}
+
+    SupportiveMeasure:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        measure_type: {type: string}
+        description: {type: string}
+        status: {type: string, enum: [offered, accepted, declined_by_party, active, ended]}
+        declined_reason: {type: [string, 'null']}
+        offered_at: {type: string, format: date-time}
+
+    ActionTicket:
+      type: object
+      description: Allow-listed fields only. Never includes case, incident or measure identifiers or Title IX wording.
+      properties:
+        id: {type: string, format: uuid}
+        task_text: {type: string}
+        due_at: {type: [string, 'null'], format: date-time}
+        status: {type: string, enum: [open, acknowledged, done]}
+
+    Case:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        case_number: {type: string}
+        current_state: {$ref: '#/components/schemas/CaseState'}
+        ruleset_version: {type: string}
+        coordinator_id: {type: string, format: uuid}
+        investigator_id: {type: [string, 'null'], format: uuid}
+        decision_maker_id: {type: [string, 'null'], format: uuid}
+        appeal_decision_maker_id: {type: [string, 'null'], format: uuid}
+        evidence_locked: {type: boolean}
+        evidence_window_ends_at: {type: [string, 'null'], format: date-time}
+        report_window_ends_at: {type: [string, 'null'], format: date-time}
+        appeal_window_ends_at: {type: [string, 'null'], format: date-time}
+        outcome: {type: [string, 'null'], enum: [determination_issued, dismissed, null]}
+        retention_expires_at: {type: [string, 'null'], format: date}
+
+    Evidence:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string}
+        relevance_classification: {$ref: '#/components/schemas/EvidenceClassification'}
+        uploaded_at: {type: string, format: date-time}
+        release_round: {type: integer}
+
+    PartyResponse:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        participant_id: {type: string, format: uuid}
+        window: {type: string, enum: [evidence_inspection, report_review]}
+        body: {type: string}
+        submitted_at: {type: string, format: date-time}
+        reviewed_at: {type: [string, 'null'], format: date-time}
+
+    WrittenQa:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        asking_participant_id: {type: string, format: uuid}
+        target_participant_id: {type: string, format: uuid}
+        question_text: {type: string}
+        is_follow_up: {type: boolean}
+        relevance_status: {type: string, enum: [pending_review, approved, excluded]}
+        exclusion_rationale: {type: [string, 'null']}
+        answer_text: {type: [string, 'null']}
+        answered_at: {type: [string, 'null'], format: date-time}
+
+    Determination:
+      type: object
+      description: Sections required by § 106.45(b)(7)(ii) (CR-Q05).
+      required: [allegations, procedural_steps, findings_of_fact, conclusions, results_by_allegation, standard_of_evidence, appeal_procedures]
+      properties:
+        allegations: {type: string}
+        procedural_steps: {type: string}
+        findings_of_fact: {type: string}
+        conclusions: {type: string}
+        results_by_allegation:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [allegation, responsible, rationale]
+            properties:
+              allegation: {type: string}
+              responsible: {type: boolean}
+              rationale: {type: string}
+              disciplinary_sanctions: {type: [string, 'null']}
+              remedies_for_complainant: {type: [string, 'null']}
+        standard_of_evidence: {type: string, enum: [preponderance, clear_and_convincing], description: Per district, OD-3}
+        appeal_procedures: {type: string}
+
+    Appeal:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        grounds: {type: array, items: {type: string}}
+        statement: {type: string}
+        filed_at: {type: string, format: date-time}
+        decision: {type: [string, 'null']}
+        decision_rationale: {type: [string, 'null']}
+        decided_at: {type: [string, 'null'], format: date-time}
+
+    AuditEntry:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        action: {type: string}
+        actor_person_id: {type: [string, 'null'], format: uuid}
+        metadata: {type: object, additionalProperties: true}
+        created_at: {type: string, format: date-time}
+
+    FamilyCaseSummary:
+      type: object
+      properties:
+        case_id: {type: string, format: uuid}
+        stage_label: {type: string, description: Plain-language stage name (OD-11)}
+        current_window_ends_at: {type: [string, 'null'], format: date-time}
+        my_role: {type: string, enum: [complainant, respondent, guardian_of_complainant, guardian_of_respondent]}
+        actions_available: {type: array, items: {type: string}}
